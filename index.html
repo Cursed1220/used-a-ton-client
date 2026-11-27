@@ -274,6 +274,18 @@ input[type="number"]:focus { border-color: var(--pink-light); box-shadow: 0 0 0 
   h1 { letter-spacing: .14em; }
   h1::after { font-size: 8px; letter-spacing: .12em; }
 }
+
+/* Matching staff price-list mode notification */
+.price-mode-notice {
+  position: fixed; top: 50%; left: 50%; transform: translate(-50%, calc(-50% + 14px));
+  z-index: 9999; width: max-content; max-width: min(90vw, 620px);
+  padding: 20px 28px; border: 1px solid rgba(214,166,74,.85); border-radius: 16px;
+  background: rgba(24, 20, 17, .98); color: var(--gold-light);
+  font-size: clamp(15px, 2vw, 18px); line-height: 1.45; font-weight: 800;
+  text-align: center; box-shadow: 0 18px 55px rgba(0,0,0,.62), 0 0 0 9999px rgba(0,0,0,.20);
+  opacity: 0; pointer-events: none; transition: opacity .22s ease, transform .22s ease;
+}
+.price-mode-notice.visible { opacity: 1; transform: translate(-50%, -50%); }
 </style>
 </head>
 <body>
@@ -435,6 +447,72 @@ input[type="number"]:focus { border-color: var(--pink-light); box-shadow: 0 0 0 
 <script>
 
 /* ========================================================
+   PRICE MODE + NON-BLOCKING NOTIFICATIONS
+   Normal categories and Heist quantities cannot be mixed.
+   ======================================================== */
+
+let currentPriceMode = 'buying';
+let priceModeNoticeTimer = null;
+
+function showPriceModeNotice(message) {
+    let notice = document.getElementById('priceModeNotice');
+    if (!notice) {
+        notice = document.createElement('div');
+        notice.id = 'priceModeNotice';
+        notice.className = 'price-mode-notice';
+        notice.setAttribute('role', 'status');
+        notice.setAttribute('aria-live', 'polite');
+        document.body.appendChild(notice);
+    }
+    notice.textContent = message;
+    notice.classList.add('visible');
+    clearTimeout(priceModeNoticeTimer);
+    priceModeNoticeTimer = setTimeout(() => notice.classList.remove('visible'), 3000);
+}
+
+function setPriceMode(mode) {
+    currentPriceMode = mode === 'heist' ? 'heist' : 'buying';
+}
+
+function clearOppositeQuantities(isHeistInput) {
+    const selector = isHeistInput
+        ? '.tab-content:not(#heist) input[type="number"]'
+        : '#heist input[type="number"]';
+    const oppositeInputs = Array.from(document.querySelectorAll(selector));
+    const hadValues = oppositeInputs.some(input => Number(input.value) > 0);
+    if (hadValues) {
+        oppositeInputs.forEach(input => {
+            input.value = 0;
+            input.dataset.lastAcceptedQuantity = '0';
+        });
+        showPriceModeNotice(isHeistInput
+            ? 'Switching to Heist Selling Price. Normal pawnshop quantities have been cleared.'
+            : 'Switching to Buying Price. Heist quantities have been cleared.');
+    }
+    return hadValues;
+}
+
+function enforceExclusiveCategoryEntry(input) {
+    const section = input.closest('.tab-content');
+    if (!section) return;
+    const isHeistInput = section.id === 'heist';
+    const modeChanged = (isHeistInput && currentPriceMode !== 'heist') ||
+                        (!isHeistInput && currentPriceMode !== 'buying');
+
+    if (Number(input.value) > 0) {
+        setPriceMode(isHeistInput ? 'heist' : 'buying');
+        const cleared = clearOppositeQuantities(isHeistInput);
+        if (!cleared && modeChanged) {
+            showPriceModeNotice(isHeistInput
+                ? 'Switching to Heist Selling Price.'
+                : 'Switching to Buying Price.');
+        }
+    } else {
+        input.dataset.lastAcceptedQuantity = input.value;
+    }
+}
+
+/* ========================================================
    CLEAR
    Clears:
    - All quantities
@@ -444,30 +522,23 @@ input[type="number"]:focus { border-color: var(--pink-light); box-shadow: 0 0 0 
    ======================================================== */
 
 function clearPrices() {
-
-    document
-        .querySelectorAll('.tab-content input[type="number"]')
-        .forEach(input => {
-            input.value = 0;
-        });
+    // Clear every original item quantity, regardless of the active tab or search.
+    document.querySelectorAll('.tab-content input[type="number"]').forEach(input => {
+        input.value = 0;
+        input.dataset.lastAcceptedQuantity = '0';
+    });
 
     const searchBar = document.getElementById('searchBar');
-
-    if (searchBar) {
-        searchBar.value = '';
-    }
+    if (searchBar) searchBar.value = '';
 
     document.body.classList.remove('searching');
+    const searchResultsBody = document.getElementById('searchResultsBody');
+    if (searchResultsBody) searchResultsBody.innerHTML = '';
 
-    const searchResultsBody =
-        document.getElementById('searchResultsBody');
-
-    if (searchResultsBody) {
-        searchResultsBody.innerHTML = '';
-    }
-
+    // Reset to the currently selected tab's correct price mode.
+    const activeTab = document.querySelector('.tab.active');
+    setPriceMode(activeTab && activeTab.dataset.tab === 'heist' ? 'heist' : 'buying');
     restoreActiveTab();
-
     updateTotal();
 }
 
@@ -520,42 +591,37 @@ function restoreActiveTab() {
    ======================================================== */
 
 function switchTab(tab, el) {
+    const movingToHeist = tab === 'heist';
+    const inputsToClear = movingToHeist
+        ? Array.from(document.querySelectorAll('.tab-content:not(#heist) input[type="number"]'))
+        : Array.from(document.querySelectorAll('#heist input[type="number"]'));
+    const hasOppositeQuantities = inputsToClear.some(input => Number(input.value) > 0);
 
-    document.querySelectorAll('.tab').forEach(t => {
-        t.classList.remove('active');
-    });
-
-    if (el) {
-        el.classList.add('active');
+    // Match the staff list: switching between normal and Heist modes clears the other mode.
+    if (hasOppositeQuantities) {
+        inputsToClear.forEach(input => {
+            input.value = 0;
+            input.dataset.lastAcceptedQuantity = '0';
+        });
+        showPriceModeNotice(movingToHeist
+            ? 'Switching to Heist Selling Price. Normal pawnshop quantities have been cleared.'
+            : 'Switching to Buying Price. Heist quantities have been cleared.');
     }
 
-    /*
-       If there is text in the search bar,
-       stay in search mode.
-    */
+    setPriceMode(movingToHeist ? 'heist' : 'buying');
+    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+    if (el) el.classList.add('active');
 
-    const filter =
-        document.getElementById('searchBar')
-            .value
-            .trim();
-
+    const filter = document.getElementById('searchBar').value.trim();
     if (filter) {
         searchItems();
-        return;
+    } else {
+        document.body.classList.remove('searching');
+        document.querySelectorAll('.tab-content').forEach(content => content.classList.remove('active'));
+        const selected = document.getElementById(tab);
+        if (selected) selected.classList.add('active');
     }
-
-    document.body.classList.remove('searching');
-
-    document.querySelectorAll('.tab-content').forEach(content => {
-        content.classList.remove('active');
-    });
-
-    const selected =
-        document.getElementById(tab);
-
-    if (selected) {
-        selected.classList.add('active');
-    }
+    updateTotal();
 }
 
 
@@ -712,10 +778,12 @@ function searchItems() {
 
                     if (originalInput) {
                         originalInput.value = value;
+                        enforceExclusiveCategoryEntry(originalInput);
                     }
 
-
                     updateTotal();
+                    // Refresh cloned search quantities after any opposite-mode items are cleared.
+                    searchItems();
 
                 }
             );
@@ -933,8 +1001,8 @@ document.addEventListener(
             )
         ) {
 
+            enforceExclusiveCategoryEntry(event.target);
             updateTotal();
-
 
             /*
                If search is open and an original input
@@ -967,7 +1035,13 @@ document.addEventListener(
     () => {
 
         restoreActiveTab();
-
+        const activeSection = document.querySelector('.tab-content.active');
+        setPriceMode(activeSection && activeSection.id === 'heist' ? 'heist' : 'buying');
+        document.addEventListener('focusin', event => {
+            if (event.target.matches('.tab-content input[type="number"]')) {
+                event.target.dataset.lastAcceptedQuantity = event.target.value;
+            }
+        });
         updateTotal();
 
     }
